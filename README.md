@@ -15,7 +15,7 @@ I wanted hands-on experience with Elastic Security, because many job postings na
 - Windows host running VMware Workstation Pro.
 - Ubuntu Server 24.04 LTS for the Elastic server and the monitored host.
 - Kali Linux VM as the attacker.
-- Elastic Stack 9.5.3 (Elasticsearch, Kibana, Fleet Server, Elastic Agent), the version that was current when I started.
+- Elastic Stack 9.5.7 (Elasticsearch, Kibana, Fleet Server, Elastic Agent), the version that was current when I started.
 
 The host has 100 GB of RAM, which is far more than this lab needs. The VM sizes below are what I chose, not the minimum. I have not tried smaller sizes, so I cannot say how low they can go.
 
@@ -100,10 +100,10 @@ Phase 0 set the plan: a flat network first, so the SIEM can be checked before an
 
 
 #### 1. Choosing Ubuntu Server 24.04
-Before creating any VM I checked the Elastic support matrix for version 9.5.3. A wrong OS choice will be hard to fix after, so this was the first thing I looked at. Ubuntu 24.04 is listed as supported.
+Before creating any VM I checked the Elastic support matrix for version 9.5.7. A wrong OS choice will be hard to fix after, so this was the first thing I looked at. Ubuntu 24.04 is listed as supported.
 https://www.elastic.co/support/matrix 
 
-<img src="docs/screenshots/00_elastic_support_matrix.png" alt="Elastic support matrix for Elastic Stack 9.5.3 showing Ubuntu 24.04" width="700">
+<img src="docs/screenshots/00_elastic_support_matrix.png" alt="Elastic support matrix for Elastic Stack 9.5.7 showing Ubuntu 24.04" width="700">
 
 
 #### 2. Creating the lab network

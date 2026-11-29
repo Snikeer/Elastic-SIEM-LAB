@@ -257,7 +257,7 @@ Reboot test: after a reboot, `elk-siem-node` still had `ens37` UP on `192.168.10
 Phase 2 is base hardening on the two Ubuntu VMs, before Elasticsearch is installed.
 
 
-_________________
+______________________________________
 
 
 ### Phase 2: Base hardening
@@ -462,6 +462,264 @@ Result: NAT address reachable by ping, not by SSH.
 **Old firewall rules.** When I first checked the firewall with `sudo ufw status numbered`, it still had a rule that allowed SSH from `Anywhere`, next to my lab-net rule. The `Anywhere` rule came from an earlier `ufw allow OpenSSH` that I had forgotten. It would have let SSH in from any network, which contradicts the design. I first thought about deleting rules by number, but used `ufw reset` instead. It saved backups of the old rule files in `/etc/ufw/`, so nothing was lost. After the reset I set the policy again and checked the list once more. The lesson for me is to always look at `status numbered` before assuming what the firewall does.
 
 
+
+______________________________________
+
+
+### Phase 3: Elasticsearch and Kibana
+
+#### Background
+Phase 2 left both Ubuntu VMs with key-only SSH, a firewall and UTC clocks. This phase installs the Elastic stack on `elk-siem-node` only. `target-node` gets the Elastic Agent in Phase 4. Elasticsearch stores and searches the data. Kibana is the web interface I use for searches, dashboards and detection rules.
+
+Three things went wrong in this phase: the disk was only half used, Elasticsearch refused to start because of a leftover setting, and Kibana was first pointed at the NAT address. Each one is described in the step where it happened.
+
+#### 1. Checking the host
+```bash
+free -h
+df -h /
+sudo ss -tlnp
+```
+
+`free -h` shows memory in readable units. Elasticsearch sizes its Java heap to roughly half of the RAM, so on this VM the heap ends up around 8 GB. `df -h /` shows free space on the root filesystem, where Elasticsearch will store its data under `/var/lib/elasticsearch`. `ss -tlnp` lists the TCP ports that are listening and which process owns each one. `-t` selects TCP, `-l` selects listening sockets, `-n` shows numbers instead of names, and `-p` shows the process. Before the install, only SSH on port 22 should be listening, plus two local DNS resolver ports from systemd that Ubuntu runs by default.
+
+Result: `free -h` showed 15 GiB total and about 14 GiB free. The VMware settings page showed 17.0 GB for the memory. Linux always reports less than the hardware setting, because the kernel and the virtual hardware reserve some memory. The difference is normal, and it is still more than enough for the stack.
+
+`df -h /` showed `38G` total and `30G` available. That was less than I expected from an 80 GB disk.
+
+**Problem 1: the disk was only half used.** I checked the LVM layout to find out why:
+
+```bash
+sudo vgs
+sudo lvs
+```
+
+`vgs` shows the volume group, which is the pool of disk space LVM manages. `lvs` shows the logical volumes, which are the partitions Ubuntu actually mounts. The output showed a volume group of about 78 GB with 39 GB free, and a logical volume of 39 GB. The Ubuntu installer had only allocated half the disk to the root volume. The other half was sitting unused in the pool.
+
+The fix was to grow the logical volume into all of the free space, and resize the filesystem in the same step:
+
+```bash
+sudo lvextend -l +100%FREE --resizefs /dev/ubuntu-vg/ubuntu-lv
+df -h /
+```
+
+`lvextend` increases the logical volume. `-l +100%FREE` means "add all the free extents", where an extent is the unit LVM allocates in. `--resizefs` runs the filesystem resize right after, so the new space becomes usable without a reboot. The path `/dev/ubuntu-vg/ubuntu-lv` is the name the installer gave the volume. Check your own names with `sudo lvs` before copying the command.
+
+After the resize, `df -h /` showed `77G` total and `67G` available. I did this before installing anything, because Elasticsearch data grows with the logs, and running out of disk later would have been a confusing failure.
+
+
+#### 2. Adding the Elastic package repository
+```bash
+sudo apt-get install -y apt-transport-https
+wget -qO - https://artifacts.elastic.co/GPG-KEY-elasticsearch | sudo gpg --dearmor -o /usr/share/keyrings/elasticsearch-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/elasticsearch-keyring.gpg] https://artifacts.elastic.co/packages/9.x/apt stable main" | sudo tee /etc/apt/sources.list.d/elastic-9.x.list
+sudo apt-get update
+```
+
+I used Elastic's APT repository instead of downloading a package by hand. That gives me updates through the normal package system, and the standard service and file locations that Elastic's documentation refers to.
+
+`apt-transport-https` lets APT download packages over HTTPS. Recent Ubuntu releases often have it already, so the command is safe to run either way.
+
+`wget -qO -` downloads Elastic's public signing key and writes it to the screen. `-q` silences the progress output. `-O -` sends the file to standard output, so the pipe `|` can pass it on. `gpg --dearmor` converts the key from text into the binary format APT uses. `-o` stores the result in a keyring file.
+
+The `echo ... | sudo tee` line creates a source file in `/etc/apt/sources.list.d/`. I used `tee` with `sudo` because a plain `>` redirect runs as my user, and my user cannot write to that folder. The line tells APT where the 9.x packages live, and that they must be signed by the key I just stored. `signed-by=` limits that key to this one repository.
+
+`apt-get update` downloads the package lists again, now including the Elastic repository.
+
+Result: `apt-get update` completed and listed `artifacts.elastic.co` among the sources.
+
+#### 3. Installing Elasticsearch
+```bash
+sudo apt-get install -y elasticsearch
+apt-cache policy elasticsearch
+```
+
+`apt-get install -y` installs the package and answers yes to the prompt. The Elasticsearch package includes its own Java runtime, so Java does not need to be installed separately.
+
+The installer prints a block called "Security autoconfiguration information". It contains the password for the `elastic` user, and an enrollment token for Kibana. Security is on by default in this version. The HTTP API uses TLS and requires a username and password. I saved the password in a password manager. It does not appear in this README or in any screenshot.
+
+`apt-cache policy` shows the installed version and the newest version available in the repository. When `Installed` and `Candidate` are the same, the package is up to date with the repository. The output matched.
+
+Result: `Installed` and `Candidate` showed the same version.
+
+#### 4. Binding Elasticsearch to lab-net
+```bash
+sudo nano /etc/elasticsearch/elasticsearch.yml
+```
+
+I added two lines at the bottom of the file:
+
+```yaml
+network.host: 192.168.100.10
+discovery.type: single-node
+```
+
+By default Elasticsearch only listens on localhost. That is safe, but Elastic Agent on `target-node` must reach it in Phase 4. `network.host` makes it listen on the lab-net address, so it is reachable from the other lab hosts. `discovery.type: single-node` tells it that this is a one-node cluster. Without that line, a server that listens on a real address runs production bootstrap checks meant for multi-node clusters.
+
+I checked the end of the file to confirm both lines were there:
+
+```bash
+sudo tail -n 2 /etc/elasticsearch/elasticsearch.yml
+```
+
+`tail -n 2` prints the last two lines of the file.
+
+Then I started the service:
+
+```bash
+sudo systemctl enable --now elasticsearch
+```
+
+**Problem 2: the service failed to start.** `systemctl` reported that the unit failed. The status did not say why, so I read the Elasticsearch log directly:
+
+```bash
+sudo grep -E "ERROR|Exception|bootstrap|max_map|too low" /var/log/elasticsearch/elasticsearch.log | tail -n 20
+```
+
+`grep -E` searches for any of the words separated by `|`, which here means "or". I picked those words because they are how Elasticsearch reports startup failures. `| tail -n 20` passes the matches through to `tail`, which keeps only the last 20 lines. The output contained this:
+
+```
+ERROR ... fatal exception while booting Elasticsearch
+java.lang.IllegalArgumentException: setting [cluster.initial_master_nodes] is not allowed when [discovery.type] is set to [single-node]
+```
+
+The installer had written `cluster.initial_master_nodes: ["elk-siem-node"]` as an active line in the same file. That setting tells a new cluster which nodes will vote for the first master. A single-node cluster does not need it, and Elasticsearch refuses to start with both settings present. I had added `discovery.type: single-node` and did not notice the conflict.
+
+The fix was to comment out the installer's line by putting `#` at the start:
+
+```yaml
+#cluster.initial_master_nodes: ["elk-siem-node"]
+```
+
+After saving the file I started the service again:
+
+```bash
+sudo systemctl enable --now elasticsearch
+sudo systemctl status elasticsearch --no-pager
+```
+
+`status` shows the state of the service. It should say `active (running)`. Startup takes about a minute, so `activating` at first is normal.
+
+Result: `active (running)` after the fix.
+
+<img src="docs/screenshots/11_elasticsearch_status.png" alt="systemctl status elasticsearch and the curl response from the API" width="700">
+
+#### 5. Testing the API
+```bash
+sudo curl --cacert /etc/elasticsearch/certs/http_ca.crt -u elastic https://192.168.100.10:9200
+```
+
+`curl` sends an HTTP request. `--cacert` tells it to trust the certificate authority that Elasticsearch created during install. Without it, curl rejects the certificate, because it was signed locally and not by a public authority. `-u elastic` asks for the password at a prompt. If the password were on the command line, it would end up in the shell history.
+
+The response is JSON. It contains the node name `elk-siem-node`, the cluster name `elasticsearch`, the version number, and the tagline "You Know, for Search". The version number matches the one I installed in step 3.
+
+I also wanted to confirm that the API refuses requests without a login:
+
+```bash
+sudo curl --cacert /etc/elasticsearch/certs/http_ca.crt https://192.168.100.10:9200
+```
+
+Expected result: a `401` status and a `security_exception`.
+
+Result without password: `"error":{"root_cause":[{"type":"security_exception","reason":"missing authentication credentials for REST request ....`
+
+#### 6. Installing Kibana
+```bash
+sudo /usr/share/elasticsearch/bin/elasticsearch-create-enrollment-token -s kibana
+sudo apt-get install -y kibana
+sudo /usr/share/kibana/bin/kibana-setup --enrollment-token <TOKEN>
+```
+
+An enrollment token is a one-time credential. It lets Kibana join this Elasticsearch cluster without me copying certificates by hand. `-s kibana` says the token is for a Kibana instance. The token expires after 30 minutes, so I generated it right before running the setup. `kibana-setup` used the token to fetch the certificate and write the connection settings to `/etc/kibana/kibana.yml`. The output ended with "Kibana configured successfully", and I replaced `<TOKEN>` with the value I copied.
+
+**Problem 3: the connection address pointed to the NAT address.** When I opened `/etc/kibana/kibana.yml`, the `elasticsearch.hosts` line contained `https://192.168.100.10:9200`, which is the lab address. My first reading was that the file pointed at the NAT address. I changed the line to use the lab address, so Kibana connects over lab-net:
+
+```yaml
+elasticsearch.hosts: ["https://192.168.100.10:9200"]
+```
+
+I am not sure why the token chose NAT. My guess is that the setup takes the address the host reports as its primary interface. On these VMs the default route goes through NAT, so that address was the one picked up. I did not confirm this, so I am recording it as a guess. What I know is that the file had to point at lab-net for Kibana and Elasticsearch to talk over the network the rest of the lab uses.
+
+Next I set the address Kibana listens on, so the Windows host can reach it:
+
+```bash
+sudo nano /etc/kibana/kibana.yml
+```
+
+```yaml
+server.host: "192.168.100.10"
+```
+
+The default is localhost, which the browser on Windows cannot reach.
+
+```bash
+sudo systemctl enable --now kibana
+sudo systemctl restart kibana
+sudo journalctl -u kibana -n 50 --no-pager
+```
+
+I ran `enable --now` first, which started Kibana with the old configuration. After I had changed the settings, I restarted it so it would read the new file. `journalctl -u kibana` shows the service log. `-n 50` keeps the last 50 lines, and `--no-pager` prints everything to the terminal. The log showed `Kibana process configured with roles: [background_tasks, ui]`, which means the service started correctly.
+
+Result: `Kibana configured successfully`, and the log showed the service running.
+
+#### 7. Firewall for Kibana
+```bash
+sudo ufw allow from 192.168.100.0/24 to any port 5601 proto tcp
+sudo ufw status numbered
+```
+
+The rule follows the same pattern as the SSH rule in Phase 2. Port 5601 is open only to lab-net. The status output shows two rules: 22/tcp and 5601/tcp, both from `192.168.100.0/24`.
+
+I did not open port 9200. Kibana talks to Elasticsearch over loopback on the same host, and ufw always allows loopback traffic. Elastic Agent will need 9200 and 8220 from `target-node` in Phase 4, and that is when I will open them.
+
+To check that port 9200 is closed to the rest of the lab, I ran this on `target-node`:
+
+```bash
+curl -k -m 5 https://192.168.100.10:9200
+```
+
+`-k` skips the certificate check, which is not the point of this test. `-m 5` gives up after five seconds. The result was `Connection timed out after 5003 milliseconds`. The firewall dropped the packets without replying, so curl waited until it gave up.
+
+Result: 9200 is not reachable from `target-node`. Port 5601 is reachable from the Windows host.
+
+#### 8. Logging in to Kibana
+From the Windows host I opened `http://192.168.100.10:5601` and logged in as `elastic`. The browser shows "Not secure" in the address bar. That is expected, because Kibana runs on plain HTTP.
+
+I left Kibana on HTTP on purpose for now. The package does not turn on TLS for Kibana by default, and the traffic stays on an isolated lab network. Putting TLS in front of Kibana is a separate task that I have left for later.
+
+After login, Kibana showed the Integrations page, with a list of available integrations. I will use it in Phase 4.
+
+<img src="docs/screenshots/12_kibana_home.png" alt="Kibana home page after login on elk-siem-node" width="700">
+
+#### 9. First query in Dev Tools
+In Kibana I opened Dev Tools (search for it in the top search field) and ran:
+
+```
+GET /
+GET _cat/health?v
+```
+
+`GET /` returns the same JSON as the curl request, so Dev Tools sends the same API calls, just from a browser. `_cat/health` prints a short table. The result was:
+
+```
+epoch      timestamp cluster       status node.total node.data shards pri relo init unassign
+1795913485 00:51:25  elasticsearch green  1          1         52     52   0    0    0
+
+unassign.pri pending_tasks max_task_wait_time active_shards_percent
+0            0             0                  100.0%
+```
+
+The status is `green`, and all 52 shards are active. I had expected `yellow` on a single node, because replica shards would have no second node to live on. My guess is that the system indices in this cluster have zero replicas, so nothing is waiting for a second node. I have not checked that yet, and I will look at it when I create the first data stream in Phase 4.
+
+#### 10. Result and assessment
+- **Result:** Elasticsearch runs on `elk-siem-node`, requires login, and listens on the lab-net address. Kibana is reachable from the Windows host on port 5601. Port 9200 is blocked from `target-node`. The cluster reports `green` with one node.
+- **Assessment:** The stack works, with two parts I would not use in production. Kibana runs on plain HTTP, and the cluster has one node. I accepted both for the lab. The disk problem is solved, so there is room for the logs that Phase 4 and Phase 5 will bring in.
+- **Problems I hit:**
+  1. The Ubuntu installer had given the root volume only half of the 80 GB disk. I fixed it with `lvextend` before installing anything.
+  2. Elasticsearch failed to start because the installer's `cluster.initial_master_nodes` line conflicted with `discovery.type: single-node`. I commented out the installer's line. The error was in `/var/log/elasticsearch/elasticsearch.log`, not in the `systemctl` output.
+  3. The enrollment token wrote the NAT address to Kibana's configuration. I changed it to the lab address. I am not sure why it picked the NAT address.
+  4. I restarted Kibana after changing its configuration. Starting it with `enable --now` alone was not enough.
+
+Phase 4 installs Fleet Server and the Elastic Agent. That is where ports 8220 and 9200 get opened for `target-node`.
 
 
 

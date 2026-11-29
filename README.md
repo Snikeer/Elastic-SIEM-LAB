@@ -601,7 +601,7 @@ sudo systemctl status elasticsearch --no-pager
 
 Result: `active (running)` after the fix.
 
-<img src="docs/screenshots/11_elasticsearch_status.png" alt="systemctl status elasticsearch and the curl response from the API" width="700">
+<img src="docs/screenshots/11_elasticsearch_status.png" alt="systemctl status elasticsearch and the curl response from the API" width="800">
 
 #### 5. Testing the API
 ```bash

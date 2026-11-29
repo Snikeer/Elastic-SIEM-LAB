@@ -78,7 +78,7 @@ The rules I plan to allow are these. The Windows host reaches every zone over SS
 - [X] Phase 0: Design
 - [X] Phase 1: Virtual machines and flat network
 - [X] Phase 2: Base hardening
-- [ ] Phase 3: Elasticsearch and Kibana
+- [X] Phase 3: Elasticsearch and Kibana
 - [ ] Phase 4: Fleet Server and Elastic Agent
 - [ ] Phase 5: Baseline data collection
 - [ ] Phase 6: DVWA target
@@ -631,7 +631,7 @@ sudo /usr/share/kibana/bin/kibana-setup --enrollment-token <TOKEN>
 
 An enrollment token is a one-time credential. It lets Kibana join this Elasticsearch cluster without me copying certificates by hand. `-s kibana` says the token is for a Kibana instance. The token expires after 30 minutes, so I generated it right before running the setup. `kibana-setup` used the token to fetch the certificate and write the connection settings to `/etc/kibana/kibana.yml`. The output ended with "Kibana configured successfully", and I replaced `<TOKEN>` with the value I copied.
 
-**Problem 3: the connection address pointed to the NAT address.** When I opened `/etc/kibana/kibana.yml`, the `elasticsearch.hosts` line contained `https://192.168.100.10:9200`, which is the lab address. My first reading was that the file pointed at the NAT address. I changed the line to use the lab address, so Kibana connects over lab-net:
+**Problem 3: the connection address pointed to the NAT address.** When I opened `/etc/kibana/kibana.yml`, the `elasticsearch.hosts` line contained `https://192.168.95.156:9200`, which is the NAT address. I changed the line to use the lab address, so Kibana connects over lab-net:
 
 ```yaml
 elasticsearch.hosts: ["https://192.168.100.10:9200"]

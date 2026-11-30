@@ -723,4 +723,209 @@ Phase 4 installs Fleet Server and the Elastic Agent. That is where ports 8220 an
 
 
 
+______________________________________
+
+
+
+### Phase 4: Fleet Server and Elastic Agent
+
+#### Background
+With Elasticsearch and Kibana running, the next step is connecting the first monitored host. Elastic splits this into two parts. Fleet Server runs on the ELK node and hands out configuration. The Elastic Agent runs on each monitored host and sends data to Elasticsearch. I installed Fleet Server on `elk-siem-node` and the agent on `target-node`. Both used the Quick start path, which creates self-signed certificates. Most of the problems in this phase came from that.
+
+#### 1. Checking the stack after the restart
+```bash
+sudo systemctl is-active elasticsearch kibana
+```
+
+`is-active` prints only the state of each service. It is quicker than `status` when I only want to confirm that everything came back up after a reboot.
+
+Result: both services reported `active`.
+
+#### 2. Setting the Fleet Server host
+In Kibana I went to **Management > Fleet > Settings** and set the Fleet Server host to `https://192.168.100.10:8220`. Agents use this URL to reach Fleet, so it has to be the lab-net address. The NAT address is on another network, and `target-node` cannot reach it.
+
+When I opened Fleet, it showed "Unable to initialize Fleet: Agent binary source needs encrypted saved object api key to be set".
+
+<img src="docs/screenshots/13_fleet_init_error.png" alt="Fleet showing the encryption key error before the keys were added" width="600">
+
+
+**Problem 1: Fleet needs encryption keys.** Fleet stores some saved objects encrypted in Elasticsearch, including the API key it uses to download agent binaries. Kibana needs an encryption key for that, and my configuration had none. I generated three random keys:
+
+```bash
+openssl rand -hex 32
+```
+
+`openssl rand` produces random bytes. `-hex 32` prints 32 bytes as 64 hexadecimal characters. Kibana requires at least 32 characters per key, so the length is fine. I ran the command three times and copied each result into the Kibana configuration file:
+
+```bash
+sudo nano /etc/kibana/kibana.yml
+```
+
+```yaml
+xpack.encryptedSavedObjects.encryptionKey: "<key 1>"
+xpack.security.encryptionKey: "<key 2>"
+xpack.reporting.encryptionKey: "<key 3>"
+```
+
+`encryptedSavedObjects` is the one Fleet needs. `security` encrypts login sessions, and `reporting` encrypts generated reports. The Kibana documentation recommends setting all three together, so I did.
+
+I kept the keys in a password manager, not in this README. Then I restarted Kibana, because it reads the file only at startup:
+
+```bash
+sudo systemctl restart kibana
+sudo journalctl -u kibana -n 50 --no-pager
+```
+
+Result: after the restart, Fleet opened and showed the Agents, Agent policies and Settings tabs.
+
+#### 3. The output pointed at the NAT address
+In **Fleet > Settings > Outputs**, the default output was grey and locked, and it pointed to `https://192.168.95.156:9200`, the NAT address of `elk-siem-node`. Fleet shows outputs defined in the Kibana configuration file as locked, so the fix belongs in the file, not in the UI.
+
+I found an `xpack.fleet.outputs` block in `/etc/kibana/kibana.yml` containing the NAT address. I do not know which step wrote it. The enrollment token from Phase 3 is one possibility, but I have not verified that.
+
+This matters because `target-node` sends its data to this address. The NAT address is on another network, and the firewall rule only allows `192.168.100.20`. The agent would never have delivered any data.
+
+```bash
+sudo cp -p /etc/kibana/kibana.yml /etc/kibana/kibana.yml.bak
+sudo sed -i 's/192\.168\.95\.156/192.168.100.10/g' /etc/kibana/kibana.yml
+sudo grep -n "192.168" /etc/kibana/kibana.yml
+```
+
+`cp -p` copies the file and keeps its permissions and owner. The file belongs to root, so the backup has to keep that too. If something goes wrong, `sudo cp -p /etc/kibana/kibana.yml.bak /etc/kibana/kibana.yml` restores it.
+
+`sed -i` edits the file in place. The pattern `s/old/new/g` replaces every occurrence of the old text with the new text on each line. I escaped the dots with backslashes, because an unescaped dot in a pattern matches any character. `grep -n` prints each matching line with its line number, so I could see that the address was replaced and nothing else was touched.
+
+The same output block also contains a fingerprint of the Elasticsearch certificate authority. I changed only the address, not the authority, so the fingerprint still matches.
+
+Then I restarted Kibana and checked the log.
+
+```bash
+sudo systemctl restart kibana
+sudo journalctl -u kibana -n 30 --no-pager
+```
+
+
+#### 4. Opening the firewall for target-node
+```bash
+sudo ufw allow from 192.168.100.20 to any port 8220 proto tcp
+sudo ufw allow from 192.168.100.20 to any port 9200 proto tcp
+sudo ufw status numbered
+```
+
+Port 8220 is Fleet, and port 9200 is Elasticsearch. I limited both rules to the source address of `target-node`. The Phase 0 design says the monitored zone should reach these two ports on the SIEM and nothing else. The rules are narrow on purpose, because I will need to show that narrowing in the segmentation chapter.
+
+From `target-node` I tested both ports:
+
+```bash
+curl -k -m 5 https://192.168.100.10:9200
+curl -k -m 5 https://192.168.100.10:8220/api/status
+```
+
+`-k` skips certificate checks, because the certificate is not installed on `target-node` yet. `-m 5` gives up after five seconds. In Phase 3, port 9200 timed out from the same machine. After the rule was added, Elasticsearch answered with a `401` and a `security_exception`, which is the expected reply to a request without a login. Fleet answered with its status JSON.
+
+Result:
+- `https://192.168.100.10:9200`: `401` with `security_exception` ("missing authentication credentials for REST request [/]"). Elasticsearch is reachable, and it asks for a login.
+- `https://192.168.100.10:8220/api/status`: `{"name":"fleet-server","status":"HEALTHY"}`. Fleet Server is reachable and healthy.
+
+#### 5. Installing Fleet Server on elk-siem-node
+In **Fleet > Agents > Add Fleet Server**, I chose **Quick start**. Kibana created a Fleet Server policy and a service token, and it gave me the install command. I ran the download and extraction steps from Kibana, then this:
+
+```bash
+cd elastic-agent-<VERSION>-linux-x86_64
+sudo ./elastic-agent install \
+  --fleet-server-es=https://192.168.100.10:9200 \
+  --fleet-server-service-token=<SERVICE_TOKEN> \
+  --fleet-server-policy=fleet-server-policy \
+  --fleet-server-es-ca-trusted-fingerprint=<CA_FINGERPRINT> \
+  --fleet-server-port=8220 \
+  --install-servers
+```
+
+Each flag tells the installer something:
+
+- `--fleet-server-es` is the Elasticsearch address that Fleet Server connects to.
+- `--fleet-server-service-token` is the credential Fleet Server uses to write to Elasticsearch.
+- `--fleet-server-policy` selects the policy Fleet Server gets its settings from.
+- `--fleet-server-es-ca-trusted-fingerprint` tells Fleet Server which certificate authority to trust when it connects to Elasticsearch. The fingerprint is the authority's identity, not a password.
+- `--fleet-server-port` is the port Fleet Server listens on for agents.
+- `--install-servers` tells the installer to set up the Fleet Server component, not only the agent.
+
+I had expected this install to need `--insecure`, because the Quick start certificate is self-signed. It did not. The fingerprint flag already lets Fleet Server verify Elasticsearch, so the connection is verified. That `--insecure` was a mistake in my earlier instructions.
+
+Result: `sudo elastic-agent status` showed `fleet: HEALTHY, Connected` and `elastic-agent: HEALTHY, Running`.
+
+#### 6. Installing the agent on target-node
+Before installing, I made a policy for this host called `lab-target-linux`, so its configuration is separate from the Fleet Server policy. Then I used **Fleet > Agents > Add agent** with the Linux tar method, and I downloaded and extracted the agent as on the other host.
+
+My first install command was the one Kibana showed, without `--insecure`:
+
+```bash
+sudo ./elastic-agent install --url=https://192.168.100.10:8220 --enrollment-token=<ENROLLMENT_TOKEN>
+```
+
+The install did not finish. It sat at "Waiting For Enroll..." and kept repeating the same warning, i canceled the process after 10 minutes. The terminal did not show the reason, so I read the enrollment log that the installer writes to `/tmp`:
+
+```bash
+grep -i -E "x509|certificate|unauthorized|token|timeout" /tmp/enroll.log
+```
+
+`grep -i` ignores capitalisation. `-E` lets me give several search words, separated by `|`, which means "any of these". Those words are the common ways enrollment fails, so the search shows the relevant lines and nothing else. The log said:
+
+```
+fail to execute request to fleet-server: x509: certificate signed by unknown authority, will retry in a moment
+```
+
+<img src="docs/screenshots/14_target_enroll_x509.png" alt="Enrollment log on target-node showing the x509 error" width="700">
+
+
+That means the agent does not trust the certificate that Fleet Server presents. The Quick start certificate is self-signed, and `target-node` has no copy of it. The fingerprint flag from step 5 does not help here, because it is for Fleet Server talking to Elasticsearch. The agent talking to Fleet Server is a separate connection.
+
+I removed and reran the install with `--insecure`, which tells the agent to skip that check:
+
+```bash
+sudo /usr/bin/elastic-agent uninstall
+sudo ./elastic-agent install --url=https://192.168.100.10:8220 --enrollment-token=<ENROLLMENT_TOKEN> --insecure
+```
+
+Result: `Successfully enrolled the Elastic Agent` and `Elastic Agent has been successfully installed`. `sudo elastic-agent status` showed `fleet: HEALTHY, Connected` and `elastic-agent: HEALTHY, Running`.
+
+<img src="docs/screenshots/15_target_node_agent_status.png" alt="elastic-agent status output on target-node" width="600">
+
+#### 7. Verification
+In **Fleet > Agents**, both agents showed as Healthy:
+
+- `elk-siem-node`, policy `Fleet Server Policy`.
+- `target-node`, policy `lab-target-linux`.
+
+<img src="docs/screenshots/16_fleet_agents_healthy.png" alt="Fleet agents list in Kibana with both agents healthy" width="700">
+
+Then I checked which addresses the services listen on:
+
+```bash
+sudo ss -tlnp | grep -E '8220|9200'
+```
+
+Fleet Server listens on `*:8220`, which means all addresses. That is the default for Fleet and it is protected by the firewall rule. Elasticsearch shows `*:9200`, which also means all addresses. `network.host` in `elasticsearch.yml` should have limited it to `192.168.100.10`, so this is an open item. The check is listed below.
+
+Result: `LISTEN *:8220 (fleet-server)` and `LISTEN *:9200 (java)`. Both services listen on all network interfaces, not only on lab-net.
+
+
+#### 8. Known weaknesses I accepted or still need to fix
+- **`--insecure` on target-node.** The agent does not check the Fleet Server certificate, so another machine on lab-net could impersonate Fleet Server. In a lab where I control every host, this is a small risk, but it is real. The proper fix is a CA that issues a certificate with the IP address `192.168.100.10`, installed on `target-node`, and then removing the flag. I plan to do that after Phase 5, when there is data to check.
+- **Elasticsearch listens on all addresses.** The output shows `*:9200`. This must be checked against `network.host` before Phase 5.
+- **Kibana runs on plain HTTP.** This is carried over from Phase 3.
+
+#### 9. Result and assessment
+- **Result:** Fleet Server runs on `elk-siem-node`, and the agent on `target-node` is enrolled and Healthy. Both use the lab-net address for Fleet, and the firewall allows only `target-node` to reach ports 8220 and 9200.
+- **Assessment:** The connection works, but it is not secure yet. The certificate problem is the first thing to fix, and the Elasticsearch listening address needs a check. No logs are collected yet, which is what Phase 5 is for.
+- **Problems I hit:**
+  1. Fleet refused to start until three encryption keys were set in `kibana.yml`.
+  2. The default output pointed to the NAT address. I replaced it in the configuration file, after taking a backup.
+  3. The agent on `target-node` could not enroll because it did not trust Fleet Server's self-signed certificate. I found the reason in `/tmp/enroll.log` and reran the install with `--insecure`.
+  4. I first thought `--insecure` was needed for the Fleet Server install too. It was not, because the fingerprint flag already verifies Elasticsearch.
+
+Phase 5 adds the System and Auditd Manager integrations on `target-node` and checks that logs reach Elasticsearch.
+
+
+
 ----------------Work in Progress------------------

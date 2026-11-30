@@ -79,7 +79,7 @@ The rules I plan to allow are these. The Windows host reaches every zone over SS
 - [X] Phase 1: Virtual machines and flat network
 - [X] Phase 2: Base hardening
 - [X] Phase 3: Elasticsearch and Kibana
-- [ ] Phase 4: Fleet Server and Elastic Agent
+- [X] Phase 4: Fleet Server and Elastic Agent
 - [ ] Phase 5: Baseline data collection
 - [ ] Phase 6: DVWA target
 - [ ] Phase 7: Attack simulation from Kali

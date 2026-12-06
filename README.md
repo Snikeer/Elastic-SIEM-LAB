@@ -80,7 +80,7 @@ The rules I plan to allow are these. The Windows host reaches every zone over SS
 - [X] Phase 2: Base hardening
 - [X] Phase 3: Elasticsearch and Kibana
 - [X] Phase 4: Fleet Server and Elastic Agent
-- [ ] Phase 5: Baseline data collection
+- [X] Phase 5: Baseline data collection
 - [ ] Phase 6: DVWA target
 - [ ] Phase 7: Attack simulation from Kali
 - [ ] Phase 8: Detection rules, tested against the attacks
@@ -925,6 +925,204 @@ Result: `LISTEN *:8220 (fleet-server)` and `LISTEN *:9200 (java)`. Both services
   4. I first thought `--insecure` was needed for the Fleet Server install too. It was not, because the fingerprint flag already verifies Elasticsearch.
 
 Phase 5 adds the System and Auditd Manager integrations on `target-node` and checks that logs reach Elasticsearch.
+
+
+
+______________________________________
+
+
+### Phase 5: Collecting baseline data
+
+#### Background
+Phase 4 connected `target-node` to Fleet, so the agent was running, but nothing was being collected yet. This phase turns on the data sources and checks that known actions reach Elasticsearch. I did not run any attacks. The goal is a baseline: a clear record of what the lab collects, so I can compare against it later.
+
+This phase also reverses a decision from Phase 2. I had left auditd off `target-node`, because I thought `auth.log` would be enough. That was wrong for the techniques I plan to test. Creating a user, adding a cron job or editing a file under `/etc` leaves traces that do not show clearly in `auth.log`.
+
+#### 0. Closing the open item from Phase 4
+In Phase 4, Elasticsearch listened on all addresses for port 9200. The installer had written `http.host: 0.0.0.0` in the security autoconfiguration block at the top of `elasticsearch.yml`, and that setting overrides `network.host` for the HTTP port.
+
+I first tried to fix it by adding a second `http.host` line under `network.host`. Elasticsearch did not start after that. The file had two settings with the same name, and I had not searched for the first one. I restored the file from a timestamped backup, then edited the existing line to `http.host: 192.168.100.10`.
+
+I checked the result with three commands:
+
+```bash
+sudo grep -n "network.host" /etc/elasticsearch/elasticsearch.yml
+sudo grep -n "http.host" /etc/elasticsearch/elasticsearch.yml
+sudo ss -tlnp | grep 9200
+```
+
+`grep -n` prints the line number. `network.host` is active on line 120, and the copy on line 56 is commented out with `#`. `ss -tlnp` shows which address the port is bound to. Before the fix it showed `*:9200`, which means all addresses. After the fix it shows `[::ffff:192.168.100.10]:9200`. The `::ffff:` prefix is an IPv4 address written in IPv6 notation, which Linux uses when a program listens on IPv4 through an IPv6 socket.
+
+Result: HTTP is bound to `192.168.100.10:9200`. Kibana and both agents stayed healthy, and `target-node` still gets the expected `401` from the API. I did not keep the log from the failed start, so I cannot say exactly which line stopped it. I only know that it was the duplicate setting.
+
+Lesson: search for a setting with `grep` before adding it. Installers write configuration blocks, and a duplicate key is easy to miss.
+
+#### 1. Installing auditd on target-node
+```bash
+sudo apt update && sudo apt install -y auditd audispd-plugins
+sudo systemctl enable --now auditd
+sudo auditctl -s
+```
+
+`auditd` is the kernel audit system. `audispd-plugins` lets other programs read its events. `enable --now` starts the service immediately and on every boot. `auditctl -s` prints the state of the audit system. I looked for `enabled 1` and `lost 0`. A non-zero `lost` would mean events were dropped, which would leave gaps in the data without any visible error.
+
+Result:
+
+```
+enabled 1
+failure 1
+lost 0
+backlog 0
+```
+
+No events were dropped, and the backlog was empty. `failure 1` means the kernel logs a warning if its buffer overflows, which is the default setting.
+
+Later in this phase I stopped and disabled the standalone `auditd` service, so that only the Elastic Agent loads audit rules through the Auditd Manager integration. Two programs changing the same rules would make it unclear which configuration was active.
+
+```bash
+sudo systemctl stop auditd
+sudo systemctl disable auditd
+```
+
+#### 2. System integration
+In Kibana, under Integrations, I added **System** to the policy `lab-target-linux`. I kept three data streams on: auth logs (`/var/log/auth.log`), syslog (`/var/log/syslog`) and system metrics. Auth logs are the main source for the brute-force test in Phase 7. Metrics are not needed for detection, but they give the first dashboard something to show.
+
+I added the integration to the existing policy on purpose. A new policy would not be attached to `target-node`, and the agent would collect nothing from it.
+
+By mistake I added System twice, which created `system-2` and `system-3`. Section 7 describes how I found it and fixed it.
+
+<img src="docs/screenshots/17_lab_target_linux_integrations.png" alt="lab-target-linux policy with Auditd Manager and one System integration" width="700">
+
+#### 3. Auditd Manager integration
+I added **Auditd Manager** to the same policy. The integration does not ship with a rule set. Its rules are entered in the **Audit rules** field of the integration, one rule per line, in the same format that `auditctl` uses. I entered four rules:
+
+```
+-w /etc/ -p wa -k etc_changes
+-w /usr/bin/crontab -p x -k cron_exec
+-w /etc/cron.d/ -p wa -k cron_changes
+-a always,exit -F arch=b64 -S execve -F uid=0 -k root_exec
+```
+
+- `etc_changes` logs writes and attribute changes under `/etc`. Configuration changes are a common way to persist access or weaken a host.
+- `cron_exec` logs when `crontab` runs.
+- `cron_changes` logs changes to the system cron directory, where a scheduled job can be planted without going through `crontab`.
+- `root_exec` logs every program started by root. It covers `sudo` commands, because `sudo` runs them as root.
+
+After the policy was saved, I checked the rules on the host:
+
+```bash
+sudo auditctl -l
+```
+
+Result:
+
+```
+-a never,exit -S all -F pid=25209
+-w /etc -p wa -k etc_changes
+-w /usr/bin/crontab -p x -k cron_exec
+-w /etc/cron.d -p wa -k cron_changes
+-a always,exit -F arch=b64 -S execve -F uid=0 -F key=root_exec
+```
+
+All four rules I entered are loaded. The kernel shows the last one with an explicit `-F key=root_exec`, which is the same rule written in a longer form.
+
+The first line is not one of mine. It excludes one process, PID 25209, from auditing. I checked what that process is:
+
+```bash
+ps -p 25209 -o pid,comm,args
+```
+
+Result: PID 25209 is `elastic-otel-co`, the OpenTelemetry collector that the Elastic Agent runs internally to ship its data. The rule appears to keep the agent from logging its own activity, which would otherwise feed back into the data it collects. I did not write that rule, so I will watch whether it hides anything I need.
+
+Session View is not enabled. The integration documents an optional session-data setting that adds broad `execve` rules for process trees. I left it off for now. The four rules above cover the actions the Phase 7 and 8 tests will use, and the broad rules would add a lot of noise. It can be turned on later.
+
+#### 4. UFW log through Custom Logs
+In Phase 2 I turned on firewall logging on both hosts, but I had not sent the log to Elastic. I first checked that the file existed:
+
+```bash
+sudo ls -l /var/log/ufw.log
+sudo tail -n 3 /var/log/ufw.log
+```
+
+The file only appears after ufw blocks something. I added **Custom Logs** in Kibana, pointed at `/var/log/ufw.log`, in the policy `lab-target-linux`. Then I made a blocked connection from the Windows host to the NAT address of `target-node`:
+
+```powershell
+Test-NetConnection -ComputerName 192.168.95.155 -Port 22
+```
+
+The firewall allows SSH only from lab-net, so the attempt was blocked and logged. In Discover, with `host.name : "target-node" and message : "UFW BLOCK"`, three lines appeared at 02:17. Each one shows `SRC=192.168.95.1`, which is the Windows host's address on the NAT network, and `DST=192.168.95.155 DPT=22`. The `IN=ens33` field is the NAT interface. The three packet IDs are consecutive, which most likely means three SYN retransmissions from one connection attempt.
+
+My first search covered 02:00 to 02:15, before I ran the test, so it returned only the SSH login. That is why I did not see the block until I widened the time range.
+
+Custom Logs stores each line as text in the `message` field. It does not split out `source.ip` or `destination.port`. Parsing those fields is a separate task, and I will do it in Phase 8, when the detection rules need them.
+
+<img src="docs/screenshots/18_discover_ufw_block.png" alt="Discover showing UFW BLOCK lines from the Windows host to target-node port 22, and the SSH login" width="700">
+
+#### 5. Known activity on target-node
+I noted the time before creating any activity:
+
+```bash
+date -u
+```
+
+Then I connected from PowerShell and ran three commands on `target-node`:
+
+```powershell
+ssh ubuntu@192.168.100.20
+```
+
+```bash
+sudo id
+sudo ls /root
+exit
+```
+
+`sudo id` runs a command as root and prints the user information, which produces a `sudo` line in `auth.log` and an audit event under `root_exec`. `sudo ls /root` does the same with another command. `exit` closes the SSH session and produces a logout event. The actions have known content and known times, so I can check the data against them.
+
+I also ran some `grep` commands on `auth.log` while checking things. Those were logged too, because I ran them with `sudo`. That is a useful reminder that my own checks show up in the logs.
+
+#### 6. Checking the data in Elasticsearch
+In Dev Tools I ran:
+
+```
+GET logs-*/_count
+GET _data_stream?filter_path=data_streams.name
+```
+
+The count was 87666 documents across 9 shards, with no failed shards. That count was taken before I fixed the duplicate System integration, so it includes duplicate documents that are still in the index. The data streams include `logs-auditd_manager.auditd-default`, `logs-system.auth-default`, and several `logs-elastic_agent.*` streams for the agent's own health data. The UFW data is in `[data stream name, check the list]`.
+
+The auditd data: `[count from GET logs-auditd_manager.auditd-*/_count, and whether the root_exec events from the sudo commands are visible]`.
+
+In Discover I searched for the known events:
+
+```
+host.name : "target-node" and (message : "TTY" or event.action : "ssh_login")
+```
+
+The parentheses matter. KQL gives `or` lower precedence than `and`, so without them the query would match any `ssh_login` event on any host. I search on `message` for sudo, because the `event.action` field is empty on those lines. Only the SSH login has `ssh_login` in `event.action`.
+
+After the fix, each event appears once. The results show the SSH login at 02:11:20 (`Accepted publickey for ubuntu from 192.168.100.1`), `sudo id` at 02:11:52 and `sudo ls /root` at 02:11:55, all with the host name `target-node`.
+
+<img src="docs/screenshots/19_discover_auth_events.png" alt="Discover showing one row per event from target-node: SSH login, sudo id and sudo ls /root" width="700">
+
+#### 7. Problem: duplicate System integration
+The policy listed `system-2` and `system-3`, both System integrations. Both read `/var/log/auth.log` and `/var/log/syslog`, so every event was stored twice. I noticed it when the Discover timeline showed each sudo line and the SSH login two times with the same timestamp.
+
+I fixed it in Fleet. Under **Agent policies > lab-target-linux** I opened `system-3`, chose **Actions > Delete integration**, and kept `system-2`. I then ran `sudo id` once on `target-node`. In Discover the new event appears as one row.
+
+I did not delete the old duplicate documents. They are still in the index, which is why the count in section 6 includes them. The events from after the fix are clean.
+
+#### 8. Result and assessment
+- **Result:** `target-node` sends auth logs, syslog, system metrics, auditd events and UFW lines to Elasticsearch. The known SSH and sudo activity appears once per event, with the right host name and timestamps. A blocked connection from the NAT network shows up as a `UFW BLOCK` line. The four audit rules I entered are loaded on the host.
+- **Assessment:** The baseline works. The audit rules are narrow on purpose. They watch `/etc`, `crontab`, the system cron directory, and commands run by root. They do not record commands by ordinary users, so a change made by a non-root account outside those paths will not show up. The `-a never` rule for the agent's own collector is expected. Session View is off. The UFW data is unparsed text until Phase 8. The duplicate System integration was my mistake. I found it by comparing the policy list with the Discover timeline, not from the agent's status, and it inflated the counts until I fixed it.
+- **Problems I hit:**
+  1. The `http.host` change in Phase 4 needed a second look, which is described in section 0.
+  2. I added System twice. It is fixed in section 7.
+  3. My first UFW search used a time range that ended before the test, so the block looked missing. Widening the range showed it.
+  4. The standalone auditd service and the agent could both manage audit rules. I stopped and disabled the standalone service, so the agent is the only one loading rules.
+
+Phase 6 installs DVWA on `target-node`, which gives the attacks in Phase 7 something to hit.
+
 
 
 

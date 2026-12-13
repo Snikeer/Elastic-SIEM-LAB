@@ -930,7 +930,6 @@ Phase 5 adds the System and Auditd Manager integrations on `target-node` and che
 
 ______________________________________
 
-
 ### Phase 5: Collecting baseline data
 
 #### Background
@@ -1122,6 +1121,130 @@ I did not delete the old duplicate documents. They are still in the index, which
   4. The standalone auditd service and the agent could both manage audit rules. I stopped and disabled the standalone service, so the agent is the only one loading rules.
 
 Phase 6 installs DVWA on `target-node`, which gives the attacks in Phase 7 something to hit.
+
+
+
+______________________________________
+
+
+
+
+### Phase 6: DVWA target
+
+#### Background
+Phase 5 gave me a baseline of what `target-node` sends to Elastic. Phase 7 needs a web target that Kali can attack. I chose DVWA (Damn Vulnerable Web Application) because its pages are weak on purpose, and its security level can be changed. I run it in a Docker container, so it stays separate from the rest of `target-node`.
+
+I have kept the steps in the order I did them. Section 5 is where my plan turned out to be wrong.
+
+#### 1. Installing Docker
+```bash
+sudo apt update
+sudo apt install -y docker.io
+sudo systemctl enable --now docker
+sudo docker run --rm hello-world
+```
+
+I used the `docker.io` package from Ubuntu's own repository. It is simpler to keep updated in a lab than adding Docker's repository. `enable --now` starts the Docker service now and on every boot. `docker run --rm hello-world` downloads a small test image and runs it, and `--rm` removes the container when it exits. The "Hello from Docker!" message shows that the runtime works and that the NAT adapter can reach the image registry.
+
+Result: "Hello from Docker!" was printed.
+
+#### 2. Log folder on the host
+```bash
+sudo mkdir -p /var/log/dvwa
+```
+
+Apache inside the container writes its access log to `/var/log/apache2`, inside the container. I mount a host folder over that path, so the same log is also a file on `target-node`. The Elastic agent reads files on the host and not inside containers. This is how the web traffic reaches Elastic, without a Docker-specific integration.
+
+#### 3. Starting DVWA
+```bash
+sudo docker run -d --name dvwa --restart unless-stopped \
+  -p 192.168.100.20:80:80 \
+  -v /var/log/dvwa:/var/log/apache2 \
+  vulnerables/web-dvwa
+```
+
+- `-d` runs the container in the background.
+- `--name dvwa` gives the container a name I can use in later commands.
+- `--restart unless-stopped` starts it after a reboot, unless I have stopped it myself. That matches the shutdown and startup order I use for the lab.
+- `-p 192.168.100.20:80:80` publishes container port 80 on host port 80. The address before the first colon limits the listener to the lab-net address.
+- `-v` shares the log folder between the host and the container.
+- `vulnerables/web-dvwa` is the image. The first run downloads several layers.
+
+Result: the image downloaded and the container started. `docker ps` shows it as `Up`.
+
+#### 4. Checking the container and the bind address
+```bash
+sudo docker ps
+sudo ss -tlnp | grep ':80 '
+```
+
+`docker ps` shows the container as `Up` with the port `192.168.100.20:80->80/tcp`. `ss` shows the listener on `192.168.100.20:80`. The process that owns it is `docker-proxy`, not Apache. Docker starts that process to handle published ports.
+
+<img src="docs/screenshots/20_docker_ps_and_bind.png" alt="docker ps and ss output showing DVWA bound to the lab-net address on target-node" width="700">
+
+#### 5. Reachability: what I expected and what I found
+My plan relied on the bind address for access control. I did not add a `ufw` rule for port 80. I expected that to be enough, and in addition, Phase 2 set this host to deny incoming traffic by default, with only SSH allowed from lab-net. So I expected port 80 to be blocked by the firewall too. The tests showed otherwise.
+
+| Client | Address tested | Result |
+|---|---|---|
+| `target-node` (local) | `192.168.100.20:80` | `HTTP/1.1 302 Found`, `Location: login.php` |
+| Windows host | `192.168.100.20:80` | `HTTP/1.1 302 Found` |
+| Windows host | `192.168.95.155:80` (NAT) | `Connection timed out after 5015 ms` |
+| `kali` | `192.168.100.20:80` | `HTTP/1.1 302 Found`, and the DVWA login page loads in the browser |
+| `kali` | `192.168.100.10:9200` | `Connection timed out after 5002 ms` |
+
+What this means:
+
+- Kali reached port 80 even though the firewall denies inbound traffic by default and has no rule for port 80. Docker writes its own forwarding rules for published ports, and in this setup those rules were not stopped by `ufw`. I have not yet traced the exact rule path with `iptables`. That is the first thing I will check in chapter 11, where I want to control published ports with the `DOCKER-USER` chain.
+- The NAT address timed out. The bind address is what keeps the container off that network, and this is the access limit I can rely on right now. A timeout and not a refusal means that nothing answers on that address at all.
+- Kali did not reach Elasticsearch on port 9200. The rule from Phase 4 allows 9200 only from `192.168.100.20`. My planning assumed that a flat lab network would let Kali reach it. That was wrong. The network is flat for routing, but `ufw` still restricts each port on each host.
+
+<img src="docs/screenshots/21_dvwa_login_from_kali.png" alt="DVWA login page reached from the Kali attacker VM over lab-net" width="600">
+
+#### 6. DVWA setup
+I opened `http://192.168.100.20/setup.php` in the browser on the Windows host and pressed **Create / Reset Database**. The setup page reported:
+
+- PHP 7.0.30 on Apache 2.4.25 (Debian). This is an old PHP release on purpose. DVWA needs it to show its vulnerabilities.
+- The web server name `192.168.100.20`, and a MySQL host of `127.0.0.1` inside the container, with a dedicated database user. I do not copy the database credentials here.
+- `allow_url_include` shown as Disabled in red. That only matters for the file inclusion labs, which I am not using, so I left it unchanged.
+
+I logged in as `admin` with DVWA's default password. The account exists only in this lab. The first response from the server already sets the cookie `security=low`, before any login. So the security level is Low from the first request. I will confirm this again at the start of Phase 7.
+
+#### 7. Web access log in Elastic
+```bash
+sudo ls -l /var/log/dvwa/
+sudo tail -n 3 /var/log/dvwa/access.log
+```
+
+The access log is written to `/var/log/dvwa/access.log` on the host. I added **Custom Logs** to `lab-target-linux` with that path and the dataset name `dvwa`.
+
+In Discover, `host.name : "target-node" and message : "GET"` shows the requests with their source addresses. The result includes requests from `192.168.100.1` (the Windows host) and from `192.168.100.30` (Kali). The Kali requests are the kind of traffic the Phase 7 attacks will produce. The source address is part of the message text, not a separate field, until Phase 8.
+
+The `sudo docker run` command I used also appears in the sudo events from Phase 5, so the container setup itself is recorded.
+
+<img src="docs/screenshots/22_discover_dvwa_access.png" alt="Discover showing DVWA access log entries from the Windows host and from the Kali attacker VM" width="700">
+
+#### 8. Known weaknesses
+- **Published port 80 is reachable from lab-net despite the firewall default.** This is the main finding of the phase. The fix belongs in chapter 11. I will verify the rule path with `iptables` first.
+- **The DVWA image is a training image.** I did not build or review it. It is reachable only from lab-net.
+- **Old software by design.** PHP 7.0 and Apache 2.4.25 are deliberately outdated, so the target stays vulnerable.
+- **Web log is unparsed.** Source address, path and status code sit in the message text until Phase 8.
+- **Only port 80 and port 9200 were tested from Kali.** The flat network means Kali can reach any port that each host's firewall allows. I have not tested the others in this phase.
+
+#### 9. Result and assessment
+- **Result:** DVWA runs in a container on `target-node` and answers on `192.168.100.20:80`. It is reachable from the Windows host and from Kali, and it is not reachable from the NAT address. Web requests reach Elastic with their source addresses in the message text. Elasticsearch on port 9200 is not reachable from Kali.
+- **Assessment:** The target works, and Phase 7 has a realistic path from Kali. The bind address keeps the container off the NAT network. The firewall did not limit port 80 on lab-net as I had assumed, and that is the most useful thing I learned here.
+- **Problems I hit:**
+  1. My plan assumed `ufw` would restrict port 80. The Kali test showed that it did not. I have documented the result above and will verify the mechanism in chapter 11.
+  2. My expectation that Kali could reach Elasticsearch on the flat network was wrong. The Phase 4 rule was working, and the test confirmed it.
+
+Phase 7 runs the attacks from Kali against this target, one at a time. Before each attack I will write down what I expect to see in Discover.
+
+
+
+
+
+
 
 
 

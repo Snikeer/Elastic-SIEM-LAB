@@ -1055,7 +1055,7 @@ My first search covered 02:00 to 02:15, before I ran the test, so it returned on
 
 Custom Logs stores each line as text in the `message` field. It does not split out `source.ip` or `destination.port`. Parsing those fields is a separate task, and I will do it in Phase 8, when the detection rules need them.
 
-<img src="docs/screenshots/18_discover_ufw_block.png" alt="Discover showing UFW BLOCK lines from the Windows host to target-node port 22, and the SSH login" width="700">
+<img src="docs/screenshots/18_discover_ufw_block.png" alt="Discover showing UFW BLOCK lines from the Windows host to target-node port 22, and the SSH login" width="800">
 
 #### 5. Known activity on target-node
 I noted the time before creating any activity:
@@ -1102,7 +1102,7 @@ The parentheses matter. KQL gives `or` lower precedence than `and`, so without t
 
 After the fix, each event appears once. The results show the SSH login at 02:11:20 (`Accepted publickey for ubuntu from 192.168.100.1`), `sudo id` at 02:11:52 and `sudo ls /root` at 02:11:55, all with the host name `target-node`.
 
-<img src="docs/screenshots/19_discover_auth_events.png" alt="Discover showing one row per event from target-node: SSH login, sudo id and sudo ls /root" width="700">
+<img src="docs/screenshots/19_discover_auth_events.png" alt="Discover showing one row per event from target-node: SSH login, sudo id and sudo ls /root" width="800">
 
 #### 7. Problem: duplicate System integration
 The policy listed `system-2` and `system-3`, both System integrations. Both read `/var/log/auth.log` and `/var/log/syslog`, so every event was stored twice. I noticed it when the Discover timeline showed each sudo line and the SSH login two times with the same timestamp.
@@ -1222,7 +1222,7 @@ In Discover, `host.name : "target-node" and message : "GET"` shows the requests 
 
 The `sudo docker run` command I used also appears in the sudo events from Phase 5, so the container setup itself is recorded.
 
-<img src="docs/screenshots/22_discover_dvwa_access.png" alt="Discover showing DVWA access log entries from the Windows host and from the Kali attacker VM" width="700">
+<img src="docs/screenshots/22_discover_dvwa_access.png" alt="Discover showing DVWA access log entries from the Windows host and from the Kali attacker VM" width="800">
 
 #### 8. Known weaknesses
 - **Published port 80 is reachable from lab-net despite the firewall default.** This is the main finding of the phase. The fix belongs in chapter 11. I will verify the rule path with `iptables` first.

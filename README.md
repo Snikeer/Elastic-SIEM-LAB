@@ -1132,7 +1132,8 @@ ______________________________________
 ### Phase 6: DVWA target
 
 #### Background
-Phase 5 gave me a baseline of what `target-node` sends to Elastic. Phase 7 needs a web target that Kali can attack. I chose DVWA (Damn Vulnerable Web Application) because its pages are weak on purpose, and its security level can be changed. I run it in a Docker container, so it stays separate from the rest of `target-node`.
+
+Phase 5 gave me a baseline of what `target-node` sends to Elastic. Phase 7 needs a web target that Kali can attack. I chose DVWA (Damn Vulnerable Web Application) because its pages are weak on purpose and its security level can be changed. I have used DVWA before on other machines, but in this phase I set it up from scratch, so the steps are documented here. I run it in a Docker container. This keeps DVWA's files, processes and database out of the rest of target-node, which makes it easier to remove or reset. It does not make the target isolated from the host, because the container shares the host kernel, and I found in section 5 that published ports bypass the firewall.
 
 I have kept the steps in the order I did them. Section 5 is where my plan turned out to be wrong.
 

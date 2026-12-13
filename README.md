@@ -54,7 +54,7 @@ The first track is the SIEM on a flat network. I wanted the SIEM to work before 
 | Windows host | 192.168.100.1 | 96 GB | 16 | 2 TB | Browser for Kibana, SSH client to make my life easyer |
 | `elk-siem-node` | 192.168.100.10 | 16 GB | 4 | 80 GB | Elasticsearch, Kibana, Fleet Server |
 | `target-node` | 192.168.100.20 | 4 GB | 2 | 30 GB | Monitored host, DVWA in Docker, Elastic Agent |
-| `kali` | 192.168.100.30 | 8 GB | 4 | 100 GB | Attacker |
+| `kali` | 192.168.100.30 | 16 GB | 6 | 80 GB | Attacker |
 
 All lab VMs sit on one host-only network called `lab-net`, `192.168.100.0/24`. The Windows host has `.1` on this network, so I can open Kibana in the browser and SSH into each VM from PowerShell or VS Code without switching windows. Keeping the lab reachable from the host was a practical choice for working faster, not a security decision.
 

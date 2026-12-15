@@ -1200,7 +1200,7 @@ What this means:
 - The NAT address timed out. The bind address is what keeps the container off that network, and this is the access limit I can rely on right now. A timeout and not a refusal means that nothing answers on that address at all.
 - Kali did not reach Elasticsearch on port 9200. The rule from Phase 4 allows 9200 only from `192.168.100.20`. My planning assumed that a flat lab network would let Kali reach it. That was wrong. The network is flat for routing, but `ufw` still restricts each port on each host.
 
-<img src="docs/screenshots/21_dvwa_login_from_kali.png" alt="DVWA login page reached from the Kali attacker VM over lab-net" width="600">
+<img src="docs/screenshots/21_dvwa_login_from_kali.png" alt="DVWA login page reached from the Kali attacker VM over lab-net" width="400">
 
 #### 6. DVWA setup
 I opened `http://192.168.100.20/setup.php` in the browser on the Windows host and pressed **Create / Reset Database**. The setup page reported:

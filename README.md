@@ -1304,7 +1304,7 @@ The search `host.name : "target-node" and message : "UFW BLOCK" and message : "S
 
 Note: the NAT test in Phase 4 went through `ens33`, and this scan came in on `ens37`. The two tests reached the host through different adapters.
 
-<img src="docs/screenshots/23_discover_ufw_scan.png" alt="Discover showing UFW BLOCK lines from Kali during the nmap SYN scan" width="700">
+<img src="docs/screenshots/23_discover_ufw_scan.png" alt="Discover showing UFW BLOCK lines from Kali during the nmap SYN scan" width="900">
 
 #### 2. SSH password guessing (T1110)
 ```bash
@@ -1355,7 +1355,7 @@ Observed: all five are in the access log, with the quote shown as `%27`. Two det
 
 Search used: `host.name : "target-node" and message : "sqli"`. Adding `message : "%27"` narrows it to the attack variants.
 
-<img src="docs/screenshots/24_discover_sqli.png" alt="Discover showing the SQL injection requests from Kali with %27 in the query string" width="700">
+<img src="docs/screenshots/24_discover_sqli.png" alt="Discover showing the SQL injection requests from Kali with %27 in the query string" width="900">
 
 #### 4. Command injection (T1190)
 On the Command Injection page at Security Level Low, I submitted five inputs. Each one starts with `127.0.0.1;`, so a second command runs after the first.
@@ -1468,7 +1468,7 @@ First, the payload is visible in the URL. That is why the access log is useful h
 
 Second, the effect of the attack is not on the server. Variant 5 makes the victim's browser send its cookies to `192.168.100.30`, which is Kali. That request never reaches `target-node`, so the target's logs cannot show that the cookies were sent. I did not record on Kali whether the request arrived, so I cannot say whether the cookies were received. This is a gap on the client side, and the target cannot see it.
 
-<img src="docs/screenshots/25_discover_xss.png" alt="Discover showing reflected XSS requests to /vulnerabilities/xss_r/ with encoded payloads" width="700">
+<img src="docs/screenshots/25_discover_xss.png" alt="Discover showing reflected XSS requests to /vulnerabilities/xss_r/ with encoded payloads" width="900">
 
 #### 8. Summary
 | # | Attack | ATT&CK | What the lab recorded | Gap |

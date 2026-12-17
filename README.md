@@ -1460,6 +1460,7 @@ Observed: the payloads are in the access log, encoded. Search used:
 
 ```
 host.name : "target-node" and message : "xss_r" and message : "%3C"
+host.name : "target-node" and message : "xss_r" and (message : "*%3Cscript*"  AND "%2Fscript%3E")
 ```
 
 Two things matter for detection.

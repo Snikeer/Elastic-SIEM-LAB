@@ -1263,26 +1263,6 @@ I wrote down what I expected before each run. Some expectations were wrong, and 
 
 For the SSH test I used a short list of common passwords. I do not list them here.
 
-#### 0. Preparation
-On `target-node`, before the first attack:
-
-```bash
-sudo elastic-agent status
-sudo auditctl -l
-sudo docker ps
-```
-
-Result: the agent reported `HEALTHY` for both the Fleet connection and the running agent. The audit rules from Phase 5 were loaded, including the exclusion rule for the agent's own collector. The DVWA container had been up for about 40 minutes.
-
-On Kali, I checked the tools and made a working folder:
-
-```bash
-which nmap hydra curl
-mkdir -p phase7 && cd phase7
-```
-
-Result: all three tools were installed in `/usr/bin`.
-
 #### 1. Port scan (T1046)
 ```bash
 date -R
@@ -1413,7 +1393,7 @@ Discover, with `host.name : "target-node" and message : "testuser"`, showed the 
 
 The `from=/dev/pts/0` field ties the new account to the terminal session that created it. That is useful for detection later.
 
-I then searched for the auditd events on `/etc/passwd` with `message : "etc_changes" or message : "passwd"`. It returned no results. The wildcard query above is the one that worked. This is an open item: the auditd events for `/etc/passwd`, `/etc/shadow` and `/etc/group` are not confirmed in Discover yet. The key `etc_changes` may be stored in a different field. I will check the field list of the `auditd_manager.auditd` dataset.
+I first searched for the auditd events on `/etc/passwd` with `message : "etc_changes" or message : "passwd"`. It returned no results, because the audit key is not in the message text. I have not yet checked the auditd events for `/etc/passwd`, `/etc/shadow` and `/etc/group`. The key is stored in the `tags` field, which I confirmed in Phase 8, step 0, so that is where I will look.
 
 Note on syntax: `message : "etc_changes" or message : "passwd"` is not wrapped in parentheses, so the `host.name` filter does not apply to it. Wrapping the `or` part in parentheses fixes that.
 
@@ -1441,8 +1421,6 @@ The first line is a system job that was already running before the test. It belo
 
 The auditd event for the file was tagged `etc_changes`, not `cron_changes`. Both the `/etc` rule and the `/etc/cron.d` rule were loaded, and the `/etc` rule comes first in the policy, so it applied. I checked this against the stored data, not against the kernel documentation, so I treat it as an observation.
 
-
-
 #### 7. Reflected cross-site scripting (T1059.007)
 On the Reflected XSS page at Security Level Low, I entered five values. The page prints the input back without filtering it.
 
@@ -1460,7 +1438,7 @@ Observed: the payloads are in the access log, encoded. Search used:
 
 ```
 host.name : "target-node" and message : "xss_r" and message : "%3C"
-host.name : "target-node" and message : "xss_r" and (message : "*%3Cscript*"  AND "%2Fscript%3E")
+host.name : "target-node" and message : "xss_r" and (message : "*%3Cscript*" AND "%2Fscript%3E")
 ```
 
 Two things matter for detection.
@@ -1478,8 +1456,8 @@ Second, the effect of the attack is not on the server. Variant 5 makes the victi
 | 2 | SSH password guessing | T1110 | One preauth disconnect, no password attempts | Password login was disabled, so no failures were produced |
 | 3 | SQL injection | T1190 | Five GET requests with `%27` | The error response has status 200 |
 | 4 | Command injection | T1190 | Five POST requests with no payload | Payloads and the www-data processes are not visible |
-| 5 | New local account | T1136.001 | Account lifecycle from the system logs | auditd events for passwd not confirmed |
-| 6 | Cron persistence | T1053.003 | Two CMD lines from my job, plus baseline | cron_changes auditd event not confirmed |
+| 5 | New local account | T1136.001 | Account lifecycle from the system logs | auditd events for `/etc/passwd` not yet checked |
+| 6 | Cron persistence | T1053.003 | Two CMD lines from my job, plus baseline | auditd event tagged `etc_changes`, not `cron_changes` |
 | 7 | Reflected XSS | T1059.007 | Five GET requests with encoded payloads | Cookie request goes to Kali, not visible on the target |
 
 #### 9. Result and assessment
@@ -1489,7 +1467,7 @@ Second, the effect of the attack is not on the server. Variant 5 makes the victi
   1. Hydra refused password authentication, so the planned brute-force data was never created. I documented this as the result.
   2. The first auditd search for `/etc/passwd` returned nothing, because the key was not in the message field. The wildcard query on the system log worked.
   3. My first `or` query was not wrapped in parentheses, so it searched all hosts. The fix is the same as in Phase 5.
-- **Open items:** The audit key for `/etc/cron.d` writes is stored in `tags` and is currently `etc_changes`, because the `/etc` rule matches first. The remaining question is whether to run more variants of the account and cron attacks. I kept one variant of each, and Phase 8 uses those.
+- **Open items:** I have not yet checked the auditd events for `/etc/passwd`, `/etc/shadow` and `/etc/group`. The `/etc/cron.d` writes are tagged `etc_changes` because the `/etc` rule matches first. I kept one variant of the account and cron attacks, and Phase 8 uses those.
 
 Phase 8 writes detection rules for what the lab recorded, and tests them against this set of attacks.
 

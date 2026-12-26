@@ -1388,7 +1388,7 @@ sudo ausearch -k root_exec -i --start recent | tail -n 5
 
 It returned nothing, and that is the result I wanted. The `root_exec` rule only matches processes with uid 0. The commands ran as `www-data` (uid 33) inside the container, so the rule had nothing to match. The empty output confirms the gap. It does not mean the commands did not run, because DVWA returned their output to the browser.
 
-Gap: the target logs show that the command endpoint was used, but not which commands were run, and not which process ran them inside the container. Phase 8 will look at options such as a rule for uid 33, or watching the container's processes.
+Gap: the target logs show that the command endpoint was used, but not which commands were run. The `root_exec` rule does not match these processes, because they run as uid 33 (`www-data`), not uid 0. I did not find any auditd events for processes started inside the container, so I have no evidence yet that the host sees them at all. Phase 8 will test whether a uid 33 rule produces events, before I decide whether this gap can be closed.
 
 #### 5. New local account (T1136.001)
 This was one variant: create a user with a home directory, then delete it.
@@ -1437,11 +1437,11 @@ CRON[17770]: (root) CMD (/bin/true)                                             
 CRON[17778]: (root) CMD (/bin/true)                                              <- my job, 22:13 UTC
 ```
 
-The first line is a system job that was already running before the test. It belongs in the baseline, because it shows what a normal cron line looks like next to mine.
+The first line is a system job that was already running before the test. It belongs in the baseline, because it shows what a normal cron line looks like next to mine. My job ran twice, at 22:12 and 22:13 UTC, before I removed the file. In Discover, `sudo tee` and `sudo rm` appeared as `COMMAND=` lines run by `ubuntu`, and the two `CMD (/bin/true)` lines came from syslog.
 
-My job ran twice, at 22:12 and 22:13 UTC, before I removed the file. In Discover, `sudo tee` and `sudo rm` appeared as `COMMAND=` lines run by `ubuntu`, and the two `CMD (/bin/true)` lines came from syslog.
+The auditd event for the file was tagged `etc_changes`, not `cron_changes`. Both the `/etc` rule and the `/etc/cron.d` rule were loaded, and the `/etc` rule comes first in the policy, so it applied. I checked this against the stored data, not against the kernel documentation, so I treat it as an observation.
 
-Open item: the `cron_changes` auditd event for writing the file in `/etc/cron.d` is not confirmed in Discover. I will check it with the same field search as in section 5.
+
 
 #### 7. Reflected cross-site scripting (T1059.007)
 On the Reflected XSS page at Security Level Low, I entered five values. The page prints the input back without filtering it.
@@ -1484,14 +1484,12 @@ Second, the effect of the attack is not on the server. Variant 5 makes the victi
 
 #### 9. Result and assessment
 - **Result:** The lab recorded network scans, web requests with their payloads in the URL, web requests whose payloads were missing (POST), account and cron changes from the system logs, and a baseline cron job. It did not record password guessing, because the target refused that method.
-- **Assessment:** The lab sees the network and the web layer, and the system logs show account changes clearly. It does not see what the web application runs inside its container, and it does not see the browser side of XSS. Auditd is not yet confirmed for two of the attacks, and I will check that before Phase 8. The Phase 5 rules cover only `/etc`, `crontab`, the system cron directory and commands run by root, so anything outside those paths is invisible to them.
+- **Assessment:** The lab sees the network and the web layer, and the system logs show account changes clearly. It does not see what the web application runs inside its container, and it does not see the browser side of XSS. The Phase 5 audit rules cover only `/etc`, `crontab`, the system cron directory and commands run by root, so anything outside those paths is invisible to them.
 - **Problems I hit:**
   1. Hydra refused password authentication, so the planned brute-force data was never created. I documented this as the result.
   2. The first auditd search for `/etc/passwd` returned nothing, because the key was not in the message field. The wildcard query on the system log worked.
   3. My first `or` query was not wrapped in parentheses, so it searched all hosts. The fix is the same as in Phase 5.
-- **Open items before Phase 8:**
-  - Confirm where the `etc_changes` and `cron_changes` keys are stored in `auditd_manager.auditd`.
-  - Decide whether to run more variants of attacks 5 and 6, such as `usermod` for sudo access and a file in `cron.daily`, or keep the single variant I ran.
+- **Open items:** The audit key for `/etc/cron.d` writes is stored in `tags` and is currently `etc_changes`, because the `/etc` rule matches first. The remaining question is whether to run more variants of the account and cron attacks. I kept one variant of each, and Phase 8 uses those.
 
 Phase 8 writes detection rules for what the lab recorded, and tests them against this set of attacks.
 
